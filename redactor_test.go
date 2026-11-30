@@ -284,7 +284,7 @@ func TestRedactWithMatchesRedactor(t *testing.T) {
 }
 
 // logLine is a typical application log line: its date and hour are a
-// ten-digit run, which passes the SSN rule's prefilter.
+// ten-digit run, which has the SSN rule's shape.
 const logLine = `2026-11-16 12:34:56,789 INFO django.request: GET /api/v1/users/ HTTP/1.1 200 1234`
 
 func BenchmarkRedactLogLine(b *testing.B) {

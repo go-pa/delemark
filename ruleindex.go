@@ -43,7 +43,7 @@ type ruleIndex struct {
 	// byKeyword[k] is the rules with keyword k.
 	byKeyword []ruleMask
 	// keywordless is the rules without a keyword, which run on their
-	// prefilter alone.
+	// shape alone.
 	keywordless ruleMask
 }
 

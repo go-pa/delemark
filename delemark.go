@@ -241,10 +241,11 @@ func (r *Redactor) findMatches(text string) []Match {
 		return nil
 	}
 	var matches []Match
+	var seen lazyShapes
 	cand := r.index.candidates(&found)
 	for i := range cand.all() {
 		cr := r.rules[i]
-		if !cr.passes(found, text) {
+		if !cr.passes(found, &seen, text) {
 			continue
 		}
 		compiled := cr.compile()
@@ -322,10 +323,11 @@ func (r *Redactor) Contains(text string) bool {
 	// Redact left in its place, so that shortcut is reserved for
 	// marker-free input.
 	markers := strings.Count(text, r.marker)
+	var seen lazyShapes
 	cand := r.index.candidates(&found)
 	for i := range cand.all() {
 		cr := r.rules[i]
-		if !cr.passes(found, text) {
+		if !cr.passes(found, &seen, text) {
 			continue
 		}
 		compiled := cr.compile()
