@@ -238,6 +238,22 @@ func TestRedactorMarkerIsLiteral(t *testing.T) {
 	}
 }
 
+// TestRedactorMarkerIsNotASecret: a Redactor's own marker, where a
+// rule expects a secret, is not reported as one, so its redacted
+// output does not trip its Contains and Find.
+func TestRedactorMarkerIsNotASecret(t *testing.T) {
+	t.Parallel()
+
+	for _, marker := range []string{"***", "<secret>", delemark.Marker} {
+		r := newRedactor(t, delemark.WithMarker(marker))
+		out := r.Redact("pass postgres://app:s3cr3tpass@db/app")
+		assert.Equal(t, "pass postgres://app:"+marker+"@db/app", out)
+		assert.False(t, r.Contains(out), marker)
+		assert.Empty(t, r.Find(out), marker)
+		assert.Equal(t, out, r.Redact(out), marker)
+	}
+}
+
 // TestZeroRedactor: the zero Redactor runs every rule, as New() does.
 func TestZeroRedactor(t *testing.T) {
 	t.Parallel()
