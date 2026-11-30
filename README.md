@@ -11,11 +11,11 @@ credentials, and other secret material in arbitrary text.
 ```go
 import "github.com/go-pa/delemark"
 
-clean := delemark.Redact("Run this with token=ghp_1234567890abcdef1234567890abcdef1234 please.")
-// → "Run this with token=REDACTED please."
+clean := delemark.Redact("Run this with AWS_ACCESS_KEY_ID=AKIARZPUZDIKQEXAMPLE please.")
+// → "Run this with AWS_ACCESS_KEY_ID=REDACTED please."
 
-delemark.Contains("not a secret")                                   // false
-delemark.Contains("token=ghp_1234567890abcdef1234567890abcdef1234") // true
+delemark.Contains("not a secret")                           // false
+delemark.Contains("AWS_ACCESS_KEY_ID=AKIARZPUZDIKQEXAMPLE") // true
 ```
 
 ## Why
