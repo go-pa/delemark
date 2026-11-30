@@ -41,8 +41,9 @@ two design constraints:
 # Library dependency:
 go get github.com/go-pa/delemark
 
-# CLI tool:
+# CLI tools:
 go install github.com/go-pa/delemark/cmd/delemark@latest
+go install github.com/go-pa/delemark/cmd/delemark-scan@latest
 ```
 
 ## CLI Usage
@@ -75,6 +76,19 @@ delemark -list-tags
 tail -f app.log | delemark -email
 ```
 
+`delemark-scan` runs the same detection over a file or a directory
+tree and prints one `path:line:col: value` line per secret:
+
+```sh
+delemark-scan -ignore 'vendor/**' -ignore '*_test.go' .
+```
+
+It exits with 0 when nothing was found, 1 when a secret was found and
+2 on a usage error or an unreadable file, so it can gate a CI job.
+Its output holds the secrets themselves: where logs are kept, discard
+it and go by the exit status. Binary files and files over 10 MiB are
+skipped unless `-binary` and `-max-size` say otherwise.
+
 ## API
 
 The public library interface provides both in-memory scanning and stream processing:
@@ -84,9 +98,20 @@ const Marker = "REDACTED"
 
 func Contains(text string) bool                           // detect
 func Redact(text string) string                           // scrub
+func Find(text string) []Match                            // locate
 func RedactWith(text string, opts StreamOptions) string   // deprecated: use New
 func Stream(r io.Reader, w io.Writer) error               // stream line-by-line
 func StreamWithOptions(r io.Reader, w io.Writer, opts StreamOptions) error // deprecated: use New
+
+// Same as Contains and Find for callers holding a []byte, without copying it.
+// Each Match.Value then aliases b: leave b alone while they are in use.
+func ContainsBytes(b []byte) bool
+func FindBytes(b []byte) []Match
+
+type Match struct {
+	Start, End int    // byte offsets into the input
+	Value      string // the input between them
+}
 ```
 
 To leave rules out, build a `Redactor` once and use its methods, which
@@ -202,28 +227,30 @@ Go version specified in go.mod (Go 1.27.4) on every PR
 
 ## Performance
 
-On a typical clean input the cost is dominated by a single linear scan
-over the bytes; the regex engine is never invoked. With a secret, only
-the rules whose keywords are present run. Both functions allocate
-only when text actually changes.
+An input with none of the rules' keywords and none of the shapes the
+PII rules start from (nine or more digits in a row, single dashes or
+spaces aside, or two letters right before two digits) never reaches a
+regex and, once the rule set is built, allocates nothing. Its cost is
+that of scanning the bytes for keywords (Aho–Corasick), then for
+those shapes. Otherwise only the rules whose keyword or shape is
+present run their regex.
 
-On an Apple M4 Max scrubbing a 9000-byte clean payload and a
+On an AMD Ryzen 9 9950X3D scrubbing a 9000-byte clean payload and a
 secret-bearing 1.5 KB payload:
 
 ```
-BenchmarkAhoScanCleanInput-16        257198      4823 ns/op  1865.95 MB/s     0 B/op    0 allocs/op
-BenchmarkAhoScanWithKeyword-16      1251084       956.0 ns/op 1636.96 MB/s     0 B/op    0 allocs/op
-BenchmarkRedactCleanInput-16         228036      4803 ns/op                    0 B/op    0 allocs/op
-BenchmarkContainsCleanInput-16       233336      4782 ns/op                    0 B/op    0 allocs/op
-BenchmarkRedactWithSecret-16         565590      2094 ns/op                 1585 B/op    2 allocs/op
-BenchmarkContainsWithSecret-16       912943      1312 ns/op                    0 B/op    0 allocs/op
+BenchmarkAhoScanCleanInput-32        382039      3105 ns/op  2898.29 MB/s     0 B/op    0 allocs/op
+BenchmarkAhoScanWithKeyword-32      1690124       710.6 ns/op 2202.48 MB/s     0 B/op    0 allocs/op
+BenchmarkRedactCleanInput-32         224718      5463 ns/op                    0 B/op    0 allocs/op
+BenchmarkContainsCleanInput-32       215461      5321 ns/op                    0 B/op    0 allocs/op
+BenchmarkRedactWithSecret-32         472534      2352 ns/op                 1715 B/op    7 allocs/op
+BenchmarkContainsWithSecret-32       752470      1546 ns/op                  129 B/op    5 allocs/op
 ```
 
-The AC scan dominates the clean-input path — `Redact` and `Contains`
-add no measurable overhead on top of it because the rule loop
-short-circuits on an empty keyword mask. `Contains` allocates zero
-bytes even on a secret-bearing input: it only needs the regex
-`MatchString`, which uses pooled state machines internally.
+`Contains` returns on the first rule that matches, so on a
+secret-bearing input it usually skips the shape scan and the rest of
+the catalogue. `Redact` has to visit every rule, and allocates for
+the matches it finds and the redacted copy.
 
 ## Provenance
 
