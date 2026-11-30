@@ -81,7 +81,13 @@ tree and prints one `path:line:col: value` line per secret:
 
 ```sh
 delemark-scan -ignore 'vendor/**' -ignore '*_test.go' .
+
+# Look for credentials only, leaving payment cards, IBANs and US SSNs:
+delemark-scan -skip pii .
 ```
+
+`-skip`, `-list-rules` and `-list-tags` work as they do for `delemark`;
+`-skip` can also be repeated.
 
 It exits with 0 when nothing was found, 1 when a secret was found and
 2 on a usage error or an unreadable file, so it can gate a CI job.

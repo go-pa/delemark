@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/go-pa/delemark"
 )
 
 // Token shaped like a real GitHub PAT. Split across concatenation so
@@ -40,6 +42,67 @@ func TestRunPrintsEachSecretFound(t *testing.T) {
 	assert.Contains(t, out, filepath.Join("sub", "nested.txt")+":1:9: "+githubPAT)
 	assert.NotContains(t, out, "clean.txt")
 	assert.Equal(t, 3, strings.Count(out, "\n"))
+}
+
+// TestRunSkipsRules: -skip leaves rules out by id or tag, takes names
+// comma-separated or repeated, and fails on a name that is neither.
+func TestRunSkipsRules(t *testing.T) {
+	t.Parallel()
+
+	const ssn = "123-45-6789"
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "f.env"),
+		[]byte("TOKEN="+githubPAT+"\nSSN="+ssn+"\n"), 0o644))
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		out  string
+	}{
+		{"none", nil, exitFound, "f.env:1:7: " + githubPAT + "\nf.env:2:5: " + ssn + "\n"},
+		{"tag", []string{"-skip", "pii"}, exitFound, "f.env:1:7: " + githubPAT + "\n"},
+		{"id", []string{"-skip", "us-ssn"}, exitFound, "f.env:1:7: " + githubPAT + "\n"},
+		{"comma-separated", []string{"-skip", "github, pii"}, exitClean, ""},
+		{"repeated", []string{"-skip", "github", "-skip", "pii"}, exitClean, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+			code := run(append(tc.args, root), &stdout, &stderr)
+
+			assert.Equal(t, tc.code, code)
+			assert.Empty(t, stderr.String())
+			assert.Equal(t, tc.out, stdout.String())
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-skip", "pii,nope", root}, &stdout, &stderr)
+	assert.Equal(t, exitInvalid, code)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), `no rule or tag is named "nope"`)
+}
+
+// TestRunListsRulesAndTags: the list flags need no path, and print what
+// cmd/delemark prints.
+func TestRunListsRulesAndTags(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"-list-rules"}, &stdout, &stderr)
+	assert.Equal(t, exitClean, code)
+	assert.Empty(t, stderr.String())
+	assert.Contains(t, stdout.String(), "aws-access-key-id aws\n")
+	assert.Contains(t, stdout.String(), "us-ssn pii,false-positive-high\n")
+	assert.Equal(t, len(delemark.Rules()), strings.Count(stdout.String(), "\n"))
+
+	stdout.Reset()
+	code = run([]string{"-list-tags"}, &stdout, &stderr)
+	assert.Equal(t, exitClean, code)
+	assert.Empty(t, stderr.String())
+	assert.Equal(t, strings.Join(delemark.Tags(), "\n")+"\n", stdout.String())
 }
 
 // TestScanFileBytesLineColTracking locks down the incremental
@@ -88,7 +151,7 @@ func TestScanFileBytesLineColTracking(t *testing.T) {
 			path := filepath.Join(root, "f")
 			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
 
-			buf, err := scanFileBytes(path, root, defaultMaxSize, false)
+			buf, err := scanFileBytes(path, root, &delemark.Redactor{}, defaultMaxSize, false)
 
 			require.NoError(t, err)
 			var wantOut string

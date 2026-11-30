@@ -1,6 +1,6 @@
 // Command portcullis-scan walks a directory tree and prints every
 // secret occurrence found in regular files, as detected by
-// [delemark.Find].
+// [delemark.Find], less the rules left out with -skip.
 //
 // Output is grep-like, one match per line:
 //
@@ -17,6 +17,7 @@
 // Usage:
 //
 //	portcullis-scan [flags] <path>
+//	portcullis-scan -list-rules | -list-tags
 //
 // Flags:
 //
@@ -32,6 +33,10 @@
 //	             Trailing '/' restricts the rule to directories.
 //	             Examples: -ignore '*_test.go' -ignore 'vendor/**'
 //	             -ignore 'node_modules/' -ignore '/build'
+//	-skip        rule ids or tags to leave out, comma-separated;
+//	             repeatable. Examples: -skip pii -skip us-ssn,iban
+//	-list-rules  list the rule ids and their tags, then exit.
+//	-list-tags   list the tags, then exit.
 //
 // Exit codes:
 //
@@ -88,9 +93,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	scanBinary := flags.Bool("binary", false, "also scan binary files (NUL byte in first 8 KiB)")
 	var ignore stringSliceFlag
 	flags.Var(&ignore, "ignore", "glob pattern to skip (repeatable); e.g. '*_test.go' or 'vendor/**'")
+	var skip stringSliceFlag
+	flags.Var(&skip, "skip", "comma-separated rule ids or tags to leave out (repeatable); e.g. 'pii' or 'us-ssn'")
+	listRules := flags.Bool("list-rules", false, "list the rule ids and their tags, then exit")
+	listTags := flags.Bool("list-tags", false, "list the tags, then exit")
 
 	if err := flags.Parse(args); err != nil {
 		return exitInvalid
+	}
+	if *listRules {
+		for _, r := range delemark.Rules() {
+			fmt.Fprintln(stdout, strings.TrimSpace(r.ID+" "+strings.Join(r.Tags, ",")))
+		}
+		return exitClean
+	}
+	if *listTags {
+		for _, tag := range delemark.Tags() {
+			fmt.Fprintln(stdout, tag)
+		}
+		return exitClean
 	}
 	if flags.NArg() != 1 {
 		flags.Usage()
@@ -107,7 +128,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitInvalid
 	}
 
-	found, err := scan(root, *maxSize, *workers, *scanBinary, matcher, stdout, stderr)
+	var skipNames []string
+	for _, arg := range skip {
+		for name := range strings.SplitSeq(arg, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				skipNames = append(skipNames, name)
+			}
+		}
+	}
+	redactor, err := delemark.New(delemark.WithSkip(skipNames...))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitInvalid
+	}
+
+	found, err := scan(root, redactor, *maxSize, *workers, *scanBinary, matcher, stdout, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "portcullis-scan: %v\n", err)
 		return exitInvalid
@@ -128,7 +163,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 // walker's lexical order: the walker tags each file with a sequence
 // number, workers preserve it, and the collector reorders results
 // before writing so the output is deterministic across runs.
-func scan(root string, maxSize int64, workers int, scanBinary bool, ignore *ignoreMatcher, out, errOut io.Writer) (bool, error) {
+func scan(root string, redactor *delemark.Redactor, maxSize int64, workers int, scanBinary bool, ignore *ignoreMatcher, out, errOut io.Writer) (bool, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return false, err
@@ -136,7 +171,7 @@ func scan(root string, maxSize int64, workers int, scanBinary bool, ignore *igno
 
 	// Single-file target: no need to spin up the pool.
 	if !info.IsDir() {
-		return scanFile(root, root, maxSize, scanBinary, out)
+		return scanFile(root, root, redactor, maxSize, scanBinary, out)
 	}
 
 	// WalkDir does not follow a root that is itself a symlink;
@@ -175,7 +210,7 @@ func scan(root string, maxSize int64, workers int, scanBinary bool, ignore *igno
 	for range workers {
 		wg.Go(func() {
 			for j := range jobs {
-				buf, err := scanFileBytes(j.path, root, maxSize, scanBinary)
+				buf, err := scanFileBytes(j.path, root, redactor, maxSize, scanBinary)
 				if err != nil {
 					fmt.Fprintf(errOut, "portcullis-scan: %s: %v\n", j.path, err)
 					readErrs.Add(1)
@@ -299,8 +334,8 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 
 // scanFile is the single-file fast path used when the CLI target is
 // a file rather than a directory.
-func scanFile(path, root string, maxSize int64, scanBinary bool, out io.Writer) (bool, error) {
-	buf, err := scanFileBytes(path, root, maxSize, scanBinary)
+func scanFile(path, root string, redactor *delemark.Redactor, maxSize int64, scanBinary bool, out io.Writer) (bool, error) {
+	buf, err := scanFileBytes(path, root, redactor, maxSize, scanBinary)
 	if err != nil {
 		return false, err
 	}
@@ -311,11 +346,11 @@ func scanFile(path, root string, maxSize int64, scanBinary bool, out io.Writer) 
 	return true, err
 }
 
-// scanFileBytes reads path, runs [delemark.Find] on its contents,
-// and returns a pre-formatted output chunk (one `path:line:col: value`
-// line per match, all in one allocation). It returns nil if there
+// scanFileBytes reads path, runs [delemark.Redactor.FindBytes] of
+// redactor on its contents, and returns a pre-formatted output chunk
+// (one `path:line:col: value` line per match, all in one allocation). It returns nil if there
 // are no matches or the file was skipped.
-func scanFileBytes(path, root string, maxSize int64, scanBinary bool) ([]byte, error) {
+func scanFileBytes(path, root string, redactor *delemark.Redactor, maxSize int64, scanBinary bool) ([]byte, error) {
 	data, ok, err := readIfScannable(path, maxSize, scanBinary)
 	if err != nil {
 		return nil, err
@@ -323,7 +358,7 @@ func scanFileBytes(path, root string, maxSize int64, scanBinary bool) ([]byte, e
 	if !ok {
 		return nil, nil
 	}
-	matches := delemark.FindBytes(data)
+	matches := redactor.FindBytes(data)
 	if len(matches) == 0 {
 		return nil, nil
 	}
