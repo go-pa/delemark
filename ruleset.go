@@ -36,6 +36,13 @@ func (c *compiledMatch) accepts(value, marker string) bool {
 	return value != marker && (c.validator == nil || c.validator(value))
 }
 
+// isSecret reports whether m, a match of the rule's regex in text,
+// stands for a secret other than marker.
+func (c *compiledMatch) isSecret(text string, m []int, marker string) bool {
+	start, end := c.span(text, m)
+	return end > start && c.accepts(text[start:end], marker)
+}
+
 // compiledRule is the runtime form of a [rule]: its keywords are
 // folded into a [kwMask] over the catalogue's shared keyword index,
 // and its regex is compiled lazily, the first time an input gets
